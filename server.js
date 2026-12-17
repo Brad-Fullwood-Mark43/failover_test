@@ -8,11 +8,11 @@
 //
 // Auth: API routes need the header `Api-Key` matching FAILOVER_API_KEY. If that variable is not
 // set, API routes are refused with 500 so a missing secret is visible instead of silently open.
-// The /capture page itself holds no secret; the person using it types the key in once.
+// POST /capture takes no key: the page holds no secret and only same-site requests are accepted.
 //
 // Routes:
-//   GET  /capture       fallback capture page (no auth; the page sends the key you type in)
-//   POST /capture       store one failover capture (auth required)
+//   GET  /capture       fallback capture page (no key)
+//   POST /capture       store one failover capture (no key; same-site requests only)
 //   POST /              store one button submission (auth required)
 //   GET  /submissions   the 50 most recent stored rows (auth required)
 //   GET  /health        liveness plus storage status (no auth)
@@ -158,8 +158,8 @@ function checkAuth(req, res) {
   return true;
 }
 
-// Fallback capture page. Static, holds no secret: the person types the Api-Key in and it is
-// sent only in the request header to POST /capture.
+// Fallback capture page. Holds no secret. POST /capture needs no key: it only accepts requests
+// whose Origin is this same host (the page itself), and the server writes the record.
 const CAPTURE_PAGE = `<!doctype html>
 <html lang="en">
 <head>
@@ -179,7 +179,6 @@ const CAPTURE_PAGE = `<!doctype html>
 <h1>Failover capture</h1>
 <p class="banner">AWS is down. This saves the report to the failover database instead. It is marked as a failover capture.</p>
 <form id="f">
-  <label>Api-Key <input name="apiKey" type="password" required autocomplete="off"></label>
   <label>Report ID <input name="reportId" inputmode="numeric"></label>
   <label>Reporting event number <input name="reportingEventNumber"></label>
   <label>Date and time of incident <input name="incidentDateTime" type="datetime-local"></label>
@@ -194,15 +193,14 @@ const CAPTURE_PAGE = `<!doctype html>
   document.getElementById('f').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
-    const apiKey = fd.get('apiKey');
     const body = {};
-    for (const [k, v] of fd.entries()) if (k !== 'apiKey' && v !== '') body[k] = v;
+    for (const [k, v] of fd.entries()) if (v !== '') body[k] = v;
     const out = document.getElementById('result');
     out.textContent = 'Saving...';
     try {
       const r = await fetch('/capture', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Api-Key': apiKey },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
       out.textContent = r.status + ' ' + (await r.text());
@@ -253,7 +251,15 @@ const server = http.createServer(async (req, res) => {
     if (!isButton && !isCapture) {
       return send(res, 405, { error: 'POST / or POST /capture only' });
     }
-    if (!checkAuth(req, res)) return;
+    if (isCapture) {
+      // Same-site check instead of a key: the page holds no secret, so only a request from this host is accepted.
+      const origin = req.headers.origin;
+      if (origin && new URL(origin).host !== req.headers.host) {
+        return send(res, 403, { error: 'cross-site request refused' });
+      }
+    } else if (!checkAuth(req, res)) {
+      return;
+    }
 
     let raw;
     try {
