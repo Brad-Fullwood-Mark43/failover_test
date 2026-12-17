@@ -1,0 +1,13 @@
+{
+  "name": "failover-consume-endpoint",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Failover demo consumption endpoint. Logs incoming payloads only.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
