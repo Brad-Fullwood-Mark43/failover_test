@@ -179,8 +179,6 @@ const CAPTURE_PAGE = `<!doctype html>
 <h1>Failover capture</h1>
 <p class="banner">AWS is down. This saves the report to the failover database instead. It is marked as a failover capture.</p>
 <form id="f">
-  <label>Report ID <input name="reportId" inputmode="numeric"></label>
-  <label>Reporting event number <input name="reportingEventNumber"></label>
   <label>Date and time of incident <input name="incidentDateTime" type="datetime-local"></label>
   <label>Officer name <input name="officerName"></label>
   <label>How often do you use this system? <input name="usageFrequency"></label>
@@ -277,12 +275,16 @@ const server = http.createServer(async (req, res) => {
 
     if (isCapture) {
       // The fallback page sends the flat form fields. Wrap them in the same shape the button uses.
-      const { reportId, ...fields } = body || {};
+      // The page has no report ID field. The server makes the reference, so drop anything the client sent for it.
+      const { reportId, reportingEventNumber, ...fields } = body || {};
       body = {
-        reportId,
+        reportId: null,
         aws_down: 1,
         capture_source: 'railway_form',
-        submission: fields,
+        submission: {
+          ...fields,
+          reportingEventNumber: `FAILOVER-${Date.now().toString(36).toUpperCase()}`,
+        },
       };
     }
 

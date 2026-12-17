@@ -16,7 +16,7 @@ Failover demo consumption endpoint. It accepts POSTs from the Mark43 QA button (
 
 ## Routes
 
-- `GET /capture`: fallback capture page for when AWS is down. Holds no secret and has no key field. Saves are marked `capture_source = railway_form`, `aws_down = 1`.
+- `GET /capture`: fallback capture page for when AWS is down. Holds no secret and has no key field, and no report ID field (the server makes a `FAILOVER-...` reference). Saves are marked `capture_source = railway_form`, `aws_down = 1`.
 - `POST /capture`: store one failover capture from the page. Needs no key, but refuses requests whose Origin is another host. Demo only: anyone who can reach this route can write a record, so remove it after the demo.
 - `POST /`: store one button submission (from the partnerships proxy). Requires `Api-Key`. Marked `capture_source = button_proxy`.
 - `GET /submissions`: the 50 most recent stored rows, including `capture_source`. Requires `Api-Key`.
