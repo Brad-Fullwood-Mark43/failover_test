@@ -16,9 +16,13 @@ Failover demo consumption endpoint. It accepts POSTs from the Mark43 QA button (
 
 ## Routes
 
-- `POST /`: store one submission. Requires `Api-Key`. Returns `{"received":true,"stored":true,"id":...,"receivedAt":...}`.
-- `GET /submissions`: the 50 most recent stored submissions (without the full payload). Requires `Api-Key`.
+- `GET /capture`: fallback capture page for when AWS is down. Holds no secret; the person types the `Api-Key` in. Saves are marked `capture_source = railway_form`, `aws_down = 1`.
+- `POST /capture`: store one failover capture from the page. Requires `Api-Key`.
+- `POST /`: store one button submission (from the partnerships proxy). Requires `Api-Key`. Marked `capture_source = button_proxy`.
+- `GET /submissions`: the 50 most recent stored rows, including `capture_source`. Requires `Api-Key`.
 - `GET /health`: liveness and storage status. No auth.
+
+Every row is in `failover_submissions`. Failover captures are the rows with `capture_source = 'railway_form'`.
 
 ## Local test
 
