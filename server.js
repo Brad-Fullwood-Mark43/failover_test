@@ -169,7 +169,7 @@ const CAPTURE_PAGE = `<!doctype html>
 <style>
   body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; color: #222; }
   label { display: block; margin-top: 1rem; font-weight: 600; }
-  input, textarea { width: 100%; padding: .5rem; font: inherit; box-sizing: border-box; margin-top: .25rem; }
+  input, select, textarea { width: 100%; padding: .5rem; font: inherit; box-sizing: border-box; margin-top: .25rem; }
   button { margin-top: 1.5rem; padding: .6rem 1.2rem; font: inherit; }
   .banner { background: #fff4e5; border: 1px solid #f0a040; padding: .75rem; border-radius: 4px; }
   #result { margin-top: 1rem; white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: .9rem; }
@@ -181,8 +181,24 @@ const CAPTURE_PAGE = `<!doctype html>
 <form id="f">
   <label>Date and time of incident <input name="incidentDateTime" type="datetime-local"></label>
   <label>Officer name <input name="officerName"></label>
-  <label>How often do you use this system? <input name="usageFrequency"></label>
-  <label>What do you use it for most? <input name="usagePurpose"></label>
+  <label>How often do you use this system?
+    <select name="usageFrequency" required>
+      <option value="">Select...</option>
+      <option value="daily">Daily</option>
+      <option value="weekly">Weekly</option>
+      <option value="monthly">Monthly</option>
+      <option value="rarely">Rarely</option>
+    </select>
+  </label>
+  <label>What do you use it for most?
+    <select name="usagePurpose" required>
+      <option value="">Select...</option>
+      <option value="reports">Reports</option>
+      <option value="searches">Searches</option>
+      <option value="case_updates">Case updates</option>
+      <option value="other">Other</option>
+    </select>
+  </label>
   <label>Anything you would change about it? <textarea name="usageFeedback" rows="4"></textarea></label>
   <button type="submit">Save failover capture</button>
 </form>
