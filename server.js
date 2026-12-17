@@ -39,6 +39,7 @@ const CREATE_TABLE = `
     id                      BIGSERIAL PRIMARY KEY,
     received_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
     capture_source          TEXT,
+    aws_status              TEXT,
     report_id               BIGINT,
     reporting_event_number  TEXT,
     form_id                 TEXT,
@@ -56,6 +57,7 @@ const CREATE_TABLE = `
 // Tables created before a column existed do not get it from CREATE TABLE, so add any missing ones.
 const ADD_COLUMNS = [
   'capture_source TEXT',
+  'aws_status TEXT',
   'usage_frequency TEXT',
   'usage_purpose TEXT',
   'usage_feedback TEXT',
@@ -110,6 +112,7 @@ function columnsFrom(body) {
     form_version: toInt(meta.m43FormVersion),
     form_submission_id: meta.m43FormSubmissionId ?? null,
     aws_down: toInt(body && body.aws_down),
+    aws_status: toInt(body && body.aws_down) === null ? null : toInt(body.aws_down) === 1 ? 'down' : 'up',
     incident_date_time: toTs(sub.incidentDateTime),
     officer_name: sub.officerName ?? null,
     usage_frequency: sub.usageFrequency ?? null,
@@ -122,12 +125,13 @@ async function storeSubmission(body) {
   const c = columnsFrom(body);
   const { rows } = await pool.query(
     `INSERT INTO failover_submissions
-       (capture_source, report_id, reporting_event_number, form_id, form_version, form_submission_id,
+       (capture_source, aws_status, report_id, reporting_event_number, form_id, form_version, form_submission_id,
         aws_down, incident_date_time, officer_name, usage_frequency, usage_purpose, usage_feedback, payload)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
      RETURNING id, received_at`,
     [
       c.capture_source,
+      c.aws_status,
       c.report_id,
       c.reporting_event_number,
       c.form_id,
@@ -251,7 +255,7 @@ const server = http.createServer(async (req, res) => {
       if (!checkAuth(req, res)) return;
       if (!pool) return send(res, 503, { error: 'DATABASE_URL is not set' });
       const { rows } = await pool.query(
-        `SELECT id, received_at, capture_source, report_id, reporting_event_number, form_id,
+        `SELECT id, received_at, capture_source, aws_status, report_id, reporting_event_number, form_id,
                 form_version, form_submission_id, aws_down, incident_date_time, officer_name,
                 usage_frequency, usage_purpose, usage_feedback
            FROM failover_submissions ORDER BY id DESC LIMIT 50`
