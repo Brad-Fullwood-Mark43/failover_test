@@ -1,21 +1,28 @@
-// Failover demo: consumption endpoint with storage, plus a fallback capture page.
+// Failover demo: consumption endpoint with storage, plus an installable fallback capture page.
 //
 // Two ways in, one table:
 //   1. POST /         the Mark43 QA button, via the partnerships proxy (capture_source = 'button_proxy')
-//   2. GET  /capture  a fallback form hosted here, for when AWS is down (capture_source = 'railway_form', aws_down = 1)
+//   2. POST /capture  the fallback capture page (capture_source = 'railway_form'; aws_down from the page)
 //
 // Storage is Postgres via DATABASE_URL. If it is not set, submissions are logged but not stored.
 //
-// Auth: API routes need the header `Api-Key` matching FAILOVER_API_KEY. If that variable is not
-// set, API routes are refused with 500 so a missing secret is visible instead of silently open.
-// POST /capture takes no key: the page holds no secret and only same-site requests are accepted.
+// Demo only: Railway stands in for the on-prem store, and all data is dummy data.
+//
+// Auth: POST / and GET /submissions need the header `Api-Key` matching FAILOVER_API_KEY. If that
+// variable is not set, those routes are refused with 500. The capture page holds no secret;
+// POST /capture and POST /mode take no key and accept only same-site requests (the page itself).
 //
 // Routes:
-//   GET  /capture       fallback capture page (no key)
-//   POST /capture       store one failover capture (no key; same-site requests only)
-//   POST /              store one button submission (auth required)
-//   GET  /submissions   the 50 most recent stored rows (auth required)
-//   GET  /health        liveness plus storage status (no auth)
+//   GET  /capture              installable capture page (works offline after the first load)
+//   GET  /sw.js               service worker (caches the capture page shell)
+//   GET  /manifest.webmanifest app manifest
+//   GET  /icon.svg            app icon
+//   GET  /mode                current demo mode: 'outage' or 'normal'
+//   POST /mode                set demo mode (same-site only)
+//   POST /capture             store one capture from the page (same-site only)
+//   POST /                    store one button submission (Api-Key)
+//   GET  /submissions         the 50 most recent rows (Api-Key)
+//   GET  /health              liveness and storage status (no auth)
 
 const http = require('http');
 const { Pool } = require('pg');
@@ -26,6 +33,10 @@ const DATABASE_URL = process.env.DATABASE_URL || '';
 // Browser origin allowed to call this endpoint directly. Demo only; the proxy path does not need it.
 const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || '';
 const MAX_BODY_BYTES = 1_000_000;
+
+// Demo mode shown on the capture page. Held in memory, so it resets when the service restarts.
+const MODES = ['outage', 'normal'];
+let demoMode = 'outage';
 
 const pool = DATABASE_URL
   ? new Pool({
@@ -80,6 +91,11 @@ function send(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+function sendText(res, status, contentType, text) {
+  res.writeHead(status, { 'Content-Type': contentType });
+  res.end(text);
+}
+
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let raw = '';
@@ -95,6 +111,12 @@ function readBody(req) {
   });
 }
 
+// True when the request came from this host (or has no Origin, as curl does not send one).
+function isSameSite(req) {
+  const origin = req.headers.origin;
+  return !origin || new URL(origin).host === req.headers.host;
+}
+
 // Pull the fields we want as columns. The full body is always kept in payload.
 function columnsFrom(body) {
   const sub = (body && body.submission) || {};
@@ -104,6 +126,7 @@ function columnsFrom(body) {
     const d = v ? new Date(v) : null;
     return d && !Number.isNaN(d.getTime()) ? d.toISOString() : null;
   };
+  const awsDown = toInt(body && body.aws_down);
   return {
     capture_source: (body && body.capture_source) || 'button_proxy',
     report_id: toInt(body && body.reportId),
@@ -111,8 +134,8 @@ function columnsFrom(body) {
     form_id: meta.m43FormId ?? null,
     form_version: toInt(meta.m43FormVersion),
     form_submission_id: meta.m43FormSubmissionId ?? null,
-    aws_down: toInt(body && body.aws_down),
-    aws_status: toInt(body && body.aws_down) === null ? null : toInt(body.aws_down) === 1 ? 'down' : 'up',
+    aws_down: awsDown,
+    aws_status: awsDown === null ? null : awsDown === 1 ? 'down' : 'up',
     incident_date_time: toTs(sub.incidentDateTime),
     officer_name: sub.officerName ?? null,
     usage_frequency: sub.usageFrequency ?? null,
@@ -162,26 +185,37 @@ function checkAuth(req, res) {
   return true;
 }
 
-// Fallback capture page. Holds no secret. POST /capture needs no key: it only accepts requests
-// whose Origin is this same host (the page itself), and the server writes the record.
+// ---------------------------------------------------------------------------
+// Installable capture page. One document, no external assets. A service worker
+// caches it, so it opens with no network. Saves that fail (no connection) are
+// kept on the device in IndexedDB and sent when the connection comes back.
+// ---------------------------------------------------------------------------
+
 const CAPTURE_PAGE = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Failover capture (AWS down)</title>
+<meta name="theme-color" content="#f0a040">
+<title>Failover capture (demo)</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
 <style>
   body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; color: #222; }
   label { display: block; margin-top: 1rem; font-weight: 600; }
   input, select, textarea { width: 100%; padding: .5rem; font: inherit; box-sizing: border-box; margin-top: .25rem; }
-  button { margin-top: 1.5rem; padding: .6rem 1.2rem; font: inherit; }
-  .banner { background: #fff4e5; border: 1px solid #f0a040; padding: .75rem; border-radius: 4px; }
-  #result { margin-top: 1rem; white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: .9rem; }
+  button { margin-top: 1rem; padding: .6rem 1.2rem; font: inherit; }
+  .banner { border: 1px solid; padding: .75rem; border-radius: 4px; }
+  .banner.down { background: #fff4e5; border-color: #f0a040; }
+  .banner.up { background: #e8f5e9; border-color: #66bb6a; }
+  #result, #pending { margin-top: 1rem; font-family: ui-monospace, monospace; font-size: .9rem; }
+  #pending { color: #8a5a00; }
 </style>
 </head>
 <body>
 <h1>Failover capture</h1>
-<p class="banner">AWS is down. This saves the report to the failover database instead. It is marked as a failover capture.</p>
+<p id="banner" class="banner down">Loading status...</p>
+<button id="toggle" type="button">Demo: toggle AWS status</button>
 <form id="f">
   <label>Date and time of incident <input name="incidentDateTime" type="datetime-local"></label>
   <label>Officer name <input name="officerName"></label>
@@ -204,31 +238,201 @@ const CAPTURE_PAGE = `<!doctype html>
     </select>
   </label>
   <label>Anything you would change about it? <textarea name="usageFeedback" rows="4"></textarea></label>
-  <button type="submit">Save failover capture</button>
+  <button type="submit">Save</button>
 </form>
 <div id="result"></div>
+<div id="pending"></div>
 <script>
-  document.getElementById('f').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    const body = {};
-    for (const [k, v] of fd.entries()) if (v !== '') body[k] = v;
-    const out = document.getElementById('result');
-    out.textContent = 'Saving...';
-    try {
-      const r = await fetch('/capture', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      out.textContent = r.status + ' ' + (await r.text());
-    } catch (err) {
-      out.textContent = 'Request failed: ' + err.message;
-    }
+(function () {
+  var MODE_KEY = 'failoverMode';
+  var DB_NAME = 'failover-queue';
+  var mode = localStorage.getItem(MODE_KEY) || 'outage';
+  var form = document.getElementById('f');
+  var result = document.getElementById('result');
+  var banner = document.getElementById('banner');
+  var pendingEl = document.getElementById('pending');
+  var toggle = document.getElementById('toggle');
+
+  function renderMode() {
+    banner.textContent = mode === 'outage'
+      ? 'AWS is DOWN (demo). Saves go to the failover database and are marked as failover captures.'
+      : 'AWS is UP (demo). Saves are marked as normal.';
+    banner.className = 'banner ' + (mode === 'outage' ? 'down' : 'up');
+    toggle.textContent = mode === 'outage' ? 'Demo: bring AWS back up' : 'Demo: simulate AWS outage';
+  }
+
+  function setMode(next) {
+    mode = next;
+    localStorage.setItem(MODE_KEY, mode);
+    renderMode();
+    fetch('/mode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: mode })
+    }).catch(function () {});
+  }
+
+  toggle.addEventListener('click', function () {
+    setMode(mode === 'outage' ? 'normal' : 'outage');
   });
+
+  // Ask the server for the current mode. If offline, keep the last one we saw.
+  fetch('/mode')
+    .then(function (r) { return r.json(); })
+    .then(function (j) {
+      mode = j.mode;
+      localStorage.setItem(MODE_KEY, mode);
+      renderMode();
+    })
+    .catch(renderMode);
+
+  // ---- offline queue (IndexedDB) ----
+  function openDb() {
+    return new Promise(function (resolve, reject) {
+      var req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = function () {
+        req.result.createObjectStore('queue', { keyPath: 'localId', autoIncrement: true });
+      };
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { reject(req.error); };
+    });
+  }
+
+  function queueAdd(record) {
+    return openDb().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction('queue', 'readwrite');
+        tx.objectStore('queue').add(record);
+        tx.oncomplete = function () { resolve(); };
+        tx.onerror = function () { reject(tx.error); };
+      });
+    });
+  }
+
+  function queueAll() {
+    return openDb().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var req = db.transaction('queue').objectStore('queue').getAll();
+        req.onsuccess = function () { resolve(req.result); };
+        req.onerror = function () { reject(req.error); };
+      });
+    });
+  }
+
+  function queueDelete(localId) {
+    return openDb().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction('queue', 'readwrite');
+        tx.objectStore('queue').delete(localId);
+        tx.oncomplete = function () { resolve(); };
+        tx.onerror = function () { reject(tx.error); };
+      });
+    });
+  }
+
+  function renderPending() {
+    return queueAll().then(function (items) {
+      pendingEl.textContent = items.length
+        ? items.length + ' saved on this device, waiting to send'
+        : '';
+    }).catch(function () {});
+  }
+
+  function postCapture(body) {
+    return fetch('/capture', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+  }
+
+  function flushQueue() {
+    return queueAll().then(function (items) {
+      return items.reduce(function (chain, item) {
+        return chain.then(function () {
+          var localId = item.localId;
+          var record = Object.assign({}, item);
+          delete record.localId;
+          return postCapture(record)
+            .then(function (r) { if (r.ok) return queueDelete(localId); })
+            .catch(function () {});
+        });
+      }, Promise.resolve());
+    }).then(renderPending).catch(function () {});
+  }
+
+  // ---- save ----
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var body = {};
+    new FormData(form).forEach(function (v, k) { if (v !== '') body[k] = v; });
+    body.aws_down = mode === 'outage' ? 1 : 0;
+    body.savedAt = new Date().toISOString();
+    result.textContent = 'Saving...';
+
+    postCapture(body)
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json().then(function (j) {
+          result.textContent = 'Saved. Record ' + j.id + ' (' + j.captureSource + ')';
+          form.reset();
+        });
+      })
+      .catch(function () {
+        return queueAdd(body).then(function () {
+          result.textContent = 'No connection. Saved on this device and will send when back online.';
+          form.reset();
+          return renderPending();
+        });
+      });
+  });
+
+  window.addEventListener('online', flushQueue);
+  renderPending();
+  flushQueue();
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(function () {});
+  }
+})();
 </script>
 </body>
 </html>`;
+
+const SERVICE_WORKER = `// Caches the capture page shell so it opens with no network.
+const CACHE = 'failover-shell-v1';
+const SHELL = ['/capture', '/manifest.webmanifest', '/icon.svg'];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(self.clients.claim());
+});
+
+self.addEventListener('fetch', (event) => {
+  const url = new URL(event.request.url);
+  if (event.request.method !== 'GET' || url.origin !== self.location.origin) return;
+  if (!SHELL.includes(url.pathname)) return;
+  event.respondWith(caches.match(event.request).then((hit) => hit || fetch(event.request)));
+});
+`;
+
+const MANIFEST = JSON.stringify({
+  name: 'Failover capture (demo)',
+  short_name: 'Failover',
+  start_url: '/capture',
+  scope: '/',
+  display: 'standalone',
+  background_color: '#ffffff',
+  theme_color: '#f0a040',
+  icons: [{ src: '/icon.svg', sizes: 'any', type: 'image/svg+xml' }],
+});
+
+const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" rx="16" fill="#f0a040"/><text x="48" y="66" font-size="56" text-anchor="middle" font-family="sans-serif" fill="#222">F</text></svg>`;
+
+// ---------------------------------------------------------------------------
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -246,9 +450,34 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true, storage: pool ? 'postgres' : 'none' });
     }
 
-    if (req.url === '/capture' && req.method === 'GET') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      return res.end(CAPTURE_PAGE);
+    // Static pieces of the installable capture page.
+    if (req.method === 'GET' && req.url === '/capture') {
+      return sendText(res, 200, 'text/html; charset=utf-8', CAPTURE_PAGE);
+    }
+    if (req.method === 'GET' && req.url === '/sw.js') {
+      return sendText(res, 200, 'text/javascript; charset=utf-8', SERVICE_WORKER);
+    }
+    if (req.method === 'GET' && req.url === '/manifest.webmanifest') {
+      return sendText(res, 200, 'application/manifest+json', MANIFEST);
+    }
+    if (req.method === 'GET' && req.url === '/icon.svg') {
+      return sendText(res, 200, 'image/svg+xml', ICON);
+    }
+
+    if (req.url === '/mode' && req.method === 'GET') {
+      return send(res, 200, { mode: demoMode });
+    }
+    if (req.url === '/mode' && req.method === 'POST') {
+      if (!isSameSite(req)) return send(res, 403, { error: 'cross-site request refused' });
+      let body;
+      try {
+        body = JSON.parse((await readBody(req)) || '{}');
+      } catch {
+        return send(res, 400, { error: 'body must be JSON' });
+      }
+      if (!MODES.includes(body.mode)) return send(res, 400, { error: 'mode must be outage or normal' });
+      demoMode = body.mode;
+      return send(res, 200, { mode: demoMode });
     }
 
     if (req.url === '/submissions' && req.method === 'GET') {
@@ -263,18 +492,15 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { submissions: rows });
     }
 
-    // Both POST routes share the same read, auth and store steps.
+    // Both POST routes share the same read and store steps.
     const isButton = req.method === 'POST' && req.url === '/';
     const isCapture = req.method === 'POST' && req.url === '/capture';
     if (!isButton && !isCapture) {
       return send(res, 405, { error: 'POST / or POST /capture only' });
     }
     if (isCapture) {
-      // Same-site check instead of a key: the page holds no secret, so only a request from this host is accepted.
-      const origin = req.headers.origin;
-      if (origin && new URL(origin).host !== req.headers.host) {
-        return send(res, 403, { error: 'cross-site request refused' });
-      }
+      // The page holds no secret, so only same-site requests are accepted.
+      if (!isSameSite(req)) return send(res, 403, { error: 'cross-site request refused' });
     } else if (!checkAuth(req, res)) {
       return;
     }
@@ -294,12 +520,12 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (isCapture) {
-      // The fallback page sends the flat form fields. Wrap them in the same shape the button uses.
-      // The page has no report ID field. The server makes the reference, so drop anything the client sent for it.
-      const { reportId, reportingEventNumber, ...fields } = body || {};
+      // The page sends flat form fields plus aws_down (set from the demo mode at save time).
+      // Wrap them in the same shape the button uses. The server makes the reference.
+      const { reportId, reportingEventNumber, aws_down, capture_source, ...fields } = body || {};
       body = {
         reportId: null,
-        aws_down: 1,
+        aws_down: aws_down === 0 ? 0 : 1,
         capture_source: 'railway_form',
         submission: {
           ...fields,
