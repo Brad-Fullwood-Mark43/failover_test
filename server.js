@@ -16,6 +16,8 @@ const fs = require('fs');
 const PORT = Number(process.env.PORT) || 3000;
 const API_KEY = process.env.FAILOVER_API_KEY || '';
 const DATA_FILE = process.env.DATA_FILE || '';
+// Browser origin allowed to call this endpoint directly (the Mark43 page that renders the form).
+const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || '';
 
 function send(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -38,6 +40,15 @@ function readBody(req) {
 }
 
 const server = http.createServer(async (req, res) => {
+  if (ALLOWED_ORIGIN && req.headers.origin === ALLOWED_ORIGIN) {
+    res.setHeader('Access-Control-Allow-Origin', ALLOWED_ORIGIN);
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Api-Key, Content-Type');
+  }
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204);
+    return res.end();
+  }
   if (req.url === '/health' && req.method === 'GET') {
     return send(res, 200, { ok: true });
   }
