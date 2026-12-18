@@ -197,7 +197,7 @@ const CAPTURE_PAGE = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#f0a040">
-<title>Failover capture (demo)</title>
+<title>Report capture (demo)</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <style>
@@ -205,17 +205,22 @@ const CAPTURE_PAGE = `<!doctype html>
   label { display: block; margin-top: 1rem; font-weight: 600; }
   input, select, textarea { width: 100%; padding: .5rem; font: inherit; box-sizing: border-box; margin-top: .25rem; }
   button { margin-top: 1rem; padding: .6rem 1.2rem; font: inherit; }
-  .banner { border: 1px solid; padding: .75rem; border-radius: 4px; }
-  .banner.down { background: #fff4e5; border-color: #f0a040; }
-  .banner.up { background: #e8f5e9; border-color: #66bb6a; }
+  .status { border: 1px solid #ccc; border-radius: 4px; padding: .5rem .75rem; margin-top: 1rem; }
+  .status div { padding: .15rem 0; }
+  .status .down { color: #b00020; font-weight: 600; }
+  .status .up { color: #1b5e20; font-weight: 600; }
   #result, #pending { margin-top: 1rem; font-family: ui-monospace, monospace; font-size: .9rem; }
   #pending { color: #8a5a00; }
 </style>
 </head>
 <body>
-<h1>Failover capture</h1>
-<p id="banner" class="banner down">Loading status...</p>
-<button id="toggle" type="button">Demo: toggle AWS status</button>
+<h1>Report capture (demo)</h1>
+<div class="status">
+  <div id="internet">Internet: checking...</div>
+  <div id="aws">Mark43 AWS: checking...</div>
+  <div id="route"></div>
+</div>
+<button id="toggle" type="button">Demo: take AWS down</button>
 <form id="f">
   <label>Date and time of incident <input name="incidentDateTime" type="datetime-local"></label>
   <label>Officer name <input name="officerName"></label>
@@ -244,49 +249,56 @@ const CAPTURE_PAGE = `<!doctype html>
 <div id="pending"></div>
 <script>
 (function () {
-  var MODE_KEY = 'failoverMode';
   var DB_NAME = 'failover-queue';
-  var mode = localStorage.getItem(MODE_KEY) || 'outage';
+  var awsUp = false;
+  var mode = 'outage';
   var form = document.getElementById('f');
   var result = document.getElementById('result');
-  var banner = document.getElementById('banner');
   var pendingEl = document.getElementById('pending');
   var toggle = document.getElementById('toggle');
+  var internetEl = document.getElementById('internet');
+  var awsEl = document.getElementById('aws');
+  var routeEl = document.getElementById('route');
 
-  function renderMode() {
-    banner.textContent = mode === 'outage'
-      ? 'AWS is DOWN (demo). Saves go to the failover database and are marked as failover captures.'
-      : 'AWS is UP (demo). Saves are marked as normal.';
-    banner.className = 'banner ' + (mode === 'outage' ? 'down' : 'up');
-    toggle.textContent = mode === 'outage' ? 'Demo: bring AWS back up' : 'Demo: simulate AWS outage';
+  function renderStatus() {
+    var online = navigator.onLine;
+    internetEl.innerHTML = online ? '<span class="up">Internet: connected</span>' : '<span class="down">Internet: no connection</span>';
+    awsEl.innerHTML = awsUp ? '<span class="up">Mark43 AWS: available</span>' : '<span class="down">Mark43 AWS: DOWN (demo)</span>';
+    if (!online) {
+      routeEl.textContent = 'Saves queue on this device until the connection returns.';
+    } else if (awsUp) {
+      routeEl.textContent = 'Saves go to Mark43 AWS.';
+    } else {
+      routeEl.textContent = 'Saves go to the failover store (NYPD stand-in). Data keeps flowing.';
+    }
+    toggle.textContent = mode === 'outage' ? 'Demo: bring AWS back up' : 'Demo: take AWS down';
   }
 
-  function setMode(next) {
-    mode = next;
-    localStorage.setItem(MODE_KEY, mode);
-    renderMode();
-    fetch('/mode', {
+  function checkAws() {
+    return fetch('/aws/health')
+      .then(function (r) { awsUp = r.ok; })
+      .catch(function () { awsUp = false; })
+      .then(renderStatus);
+  }
+
+  function postJson(path, body) {
+    return fetch(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: mode })
-    }).catch(function () {});
+      body: JSON.stringify(body)
+    });
   }
 
   toggle.addEventListener('click', function () {
-    setMode(mode === 'outage' ? 'normal' : 'outage');
+    var next = mode === 'outage' ? 'normal' : 'outage';
+    postJson('/mode', { mode: next })
+      .then(function (r) { return r.json(); })
+      .then(function (j) { mode = j.mode; })
+      .catch(function () {})
+      .then(checkAws);
   });
 
-  // Ask the server for the current mode. If offline, keep the last one we saw.
-  fetch('/mode')
-    .then(function (r) { return r.json(); })
-    .then(function (j) {
-      mode = j.mode;
-      localStorage.setItem(MODE_KEY, mode);
-      renderMode();
-    })
-    .catch(renderMode);
-
-  // ---- offline queue (IndexedDB) ----
+  // ---- offline queue (IndexedDB): only used when the connection itself is gone ----
   function openDb() {
     return new Promise(function (resolve, reject) {
       var req = indexedDB.open(DB_NAME, 1);
@@ -332,18 +344,8 @@ const CAPTURE_PAGE = `<!doctype html>
 
   function renderPending() {
     return queueAll().then(function (items) {
-      pendingEl.textContent = items.length
-        ? items.length + ' saved on this device, waiting to send'
-        : '';
+      pendingEl.textContent = items.length ? items.length + ' saved on this device, waiting to send' : '';
     }).catch(function () {});
-  }
-
-  function postCapture(body) {
-    return fetch('/capture', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    });
   }
 
   function flushQueue() {
@@ -353,7 +355,7 @@ const CAPTURE_PAGE = `<!doctype html>
           var localId = item.localId;
           var record = Object.assign({}, item);
           delete record.localId;
-          return postCapture(record)
+          return postJson('/capture', record)
             .then(function (r) { if (r.ok) return queueDelete(localId); })
             .catch(function () {});
         });
@@ -362,19 +364,13 @@ const CAPTURE_PAGE = `<!doctype html>
   }
 
   // ---- save ----
-  form.addEventListener('submit', function (e) {
-    e.preventDefault();
-    var body = {};
-    new FormData(form).forEach(function (v, k) { if (v !== '') body[k] = v; });
-    body.aws_down = mode === 'outage' ? 1 : 0;
-    body.savedAt = new Date().toISOString();
-    result.textContent = 'Saving...';
-
-    postCapture(body)
+  function saveFailover(fields) {
+    var body = Object.assign({}, fields, { aws_down: 1 });
+    return postJson('/capture', body)
       .then(function (r) {
-        if (!r.ok) throw new Error('HTTP ' + r.status);
+        if (!r.ok) throw new Error('capture ' + r.status);
         return r.json().then(function (j) {
-          result.textContent = 'Saved. Record ' + j.id + ' (' + j.captureSource + ')';
+          result.textContent = 'Saved to failover store (NYPD stand-in). Record ' + j.id + ' (' + j.captureSource + ').';
           form.reset();
         });
       })
@@ -385,9 +381,39 @@ const CAPTURE_PAGE = `<!doctype html>
           return renderPending();
         });
       });
+  }
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var fields = {};
+    new FormData(form).forEach(function (v, k) { if (v !== '') fields[k] = v; });
+    fields.savedAt = new Date().toISOString();
+    result.textContent = 'Saving...';
+
+    checkAws().then(function () {
+      if (!awsUp) return saveFailover(fields);
+      return postJson('/aws/records', fields)
+        .then(function (r) {
+          if (!r.ok) throw new Error('aws ' + r.status);
+          return r.json().then(function (j) {
+            result.textContent = 'Saved to Mark43 AWS (' + j.id + ').';
+            form.reset();
+          });
+        })
+        .catch(function () { return saveFailover(fields); });
+    });
   });
 
-  window.addEventListener('online', flushQueue);
+  window.addEventListener('online', function () { checkAws(); flushQueue(); });
+  window.addEventListener('offline', renderStatus);
+
+  fetch('/mode')
+    .then(function (r) { return r.json(); })
+    .then(function (j) { mode = j.mode; })
+    .catch(function () {})
+    .then(function () { return checkAws(); });
+  setInterval(checkAws, 3000);
+
   renderPending();
   flushQueue();
 
@@ -397,7 +423,8 @@ const CAPTURE_PAGE = `<!doctype html>
 })();
 </script>
 </body>
-</html>`;
+</html>
+`;
 
 const SERVICE_WORKER = `// Caches the capture page shell so it opens with no network.
 const CACHE = 'failover-shell-v1';
@@ -490,6 +517,19 @@ const server = http.createServer(async (req, res) => {
            FROM failover_submissions ORDER BY id DESC LIMIT 50`
       );
       return send(res, 200, { submissions: rows });
+    }
+
+    // Mock Mark43 AWS backend. Up in normal mode, down in outage mode.
+    if (req.url === '/aws/health' && req.method === 'GET') {
+      return demoMode === 'outage'
+        ? send(res, 503, { ok: false, service: 'mark43-aws (demo)' })
+        : send(res, 200, { ok: true, service: 'mark43-aws (demo)' });
+    }
+    if (req.url === '/aws/records' && req.method === 'POST') {
+      if (!isSameSite(req)) return send(res, 403, { error: 'cross-site request refused' });
+      await readBody(req);
+      if (demoMode === 'outage') return send(res, 503, { error: 'AWS unavailable (demo)' });
+      return send(res, 201, { saved: 'mark43-aws (demo)', id: `AWS-${Date.now().toString(36).toUpperCase()}` });
     }
 
     // Both POST routes share the same read and store steps.
