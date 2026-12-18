@@ -32,6 +32,17 @@
     });
   }
 
+  // RMS has a fixed left sidebar. Measure it so the banner starts to its right.
+  function sidebarWidth() {
+    let el = document.elementFromPoint(2, 300);
+    if (!el) return 0;
+    while (el.parentElement && el.parentElement.getBoundingClientRect().width <= 200) {
+      el = el.parentElement;
+    }
+    const r = el.getBoundingClientRect();
+    return r.left === 0 && r.width <= 200 ? Math.round(r.width) : 0;
+  }
+
   function bar() {
     let el = document.getElementById('demo-aws-bar');
     if (!el) {
@@ -43,6 +54,9 @@
         'gap:.75rem;flex-wrap:wrap;padding:.5rem 1rem;color:#fff;font:600 14px system-ui,sans-serif;';
       document.body.insertBefore(el, document.body.firstChild);
     }
+    const w = sidebarWidth();
+    el.style.marginLeft = w + 'px';
+    el.style.width = 'calc(100% - ' + w + 'px)';
     return el;
   }
 
