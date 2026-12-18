@@ -245,6 +245,10 @@ const CAPTURE_PAGE = `<!doctype html>
   <label>Anything you would change about it? <textarea name="usageFeedback" rows="4"></textarea></label>
   <button type="submit">Save</button>
 </form>
+<div id="normal" hidden>
+  <p><strong>Mark43 is up.</strong> Enter this report in Mark43 RMS, which is the normal path.</p>
+  <p><a id="rmsLink" href="#" target="_blank" rel="noopener">Open Mark43 RMS</a></p>
+</div>
 <div id="result"></div>
 <div id="pending"></div>
 <script>
@@ -259,17 +263,24 @@ const CAPTURE_PAGE = `<!doctype html>
   var internetEl = document.getElementById('internet');
   var awsEl = document.getElementById('aws');
   var routeEl = document.getElementById('route');
+  var normalEl = document.getElementById('normal');
+  var formEl = document.getElementById('f');
+  var RMS_URL = 'https://m43formstest.qa.mark43.io/rms/';
+  document.getElementById('rmsLink').href = RMS_URL;
 
   function renderStatus() {
     var online = navigator.onLine;
     internetEl.innerHTML = online ? '<span class="up">Internet: connected</span>' : '<span class="down">Internet: no connection</span>';
     awsEl.innerHTML = awsUp ? '<span class="up">Mark43 AWS: available</span>' : '<span class="down">Mark43 AWS: DOWN (demo)</span>';
-    if (!online) {
-      routeEl.textContent = 'Saves queue on this device until the connection returns.';
-    } else if (awsUp) {
-      routeEl.textContent = 'Saves go to Mark43 AWS.';
+    // Diagram: AWS up is normal operation in Mark43 RMS. The app takes reports only in outage mode.
+    formEl.hidden = awsUp;
+    normalEl.hidden = !awsUp;
+    if (awsUp) {
+      routeEl.textContent = 'Normal operation: reports are entered in Mark43 RMS.';
+    } else if (!online) {
+      routeEl.textContent = 'Outage mode. Saves queue on this device until the connection returns.';
     } else {
-      routeEl.textContent = 'Saves go to the failover store (NYPD stand-in). Data keeps flowing.';
+      routeEl.textContent = 'Outage mode: reports go to the NYPD offline store (stand-in). Data keeps flowing.';
     }
     toggle.textContent = mode === 'outage' ? 'Demo: bring AWS back up' : 'Demo: take AWS down';
   }
@@ -390,17 +401,13 @@ const CAPTURE_PAGE = `<!doctype html>
     fields.savedAt = new Date().toISOString();
     result.textContent = 'Saving...';
 
+    // Only the outage path takes reports here. If AWS came back, send the officer to RMS.
     checkAws().then(function () {
-      if (!awsUp) return saveFailover(fields);
-      return postJson('/aws/records', fields)
-        .then(function (r) {
-          if (!r.ok) throw new Error('aws ' + r.status);
-          return r.json().then(function (j) {
-            result.textContent = 'Saved to Mark43 AWS (' + j.id + ').';
-            form.reset();
-          });
-        })
-        .catch(function () { return saveFailover(fields); });
+      if (awsUp) {
+        result.textContent = 'Mark43 is up. Enter this report in Mark43 RMS instead.';
+        return;
+      }
+      return saveFailover(fields);
     });
   });
 
@@ -530,19 +537,12 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { submissions: rows });
     }
 
-    // Mock Mark43 AWS backend. Up in normal mode, down in outage mode.
+    // Fail-over mode signal (demo stand-in for the fail-over controller). Up in normal mode, down in outage mode.
     if (req.url === '/aws/health' && req.method === 'GET') {
       return demoMode === 'outage'
         ? send(res, 503, { ok: false, service: 'mark43-aws (demo)' })
         : send(res, 200, { ok: true, service: 'mark43-aws (demo)' });
     }
-    if (req.url === '/aws/records' && req.method === 'POST') {
-      if (!isSameSite(req)) return send(res, 403, { error: 'cross-site request refused' });
-      await readBody(req);
-      if (demoMode === 'outage') return send(res, 503, { error: 'AWS unavailable (demo)' });
-      return send(res, 201, { saved: 'mark43-aws (demo)', id: `AWS-${Date.now().toString(36).toUpperCase()}` });
-    }
-
     // Both POST routes share the same read and store steps.
     const isButton = req.method === 'POST' && req.url === '/';
     const isCapture = req.method === 'POST' && req.url === '/capture';
