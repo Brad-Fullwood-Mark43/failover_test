@@ -18,6 +18,7 @@
   const CHECK_MS = 3000;
 
   let lastState = null; // 'up' | 'down' | null (not checked yet)
+  let lastError = ''; // shown on the bar when a demo change fails
 
   function request(method, path, body, done) {
     GM_xmlhttpRequest({
@@ -79,17 +80,32 @@
         : 'AWS UP. Mark43 is available.';
       el.appendChild(text);
       el.appendChild(button('Demo: take AWS down', function () { setDemo('outage'); }));
+      appendError(el);
     } else {
       el.style.background = '#b00020';
       text.textContent = 'AWS DOWN. Switching to Failover.';
       el.appendChild(text);
       el.appendChild(button('Open Failover app', function () { window.open(APP_URL, '_blank', 'noopener'); }));
       el.appendChild(button('Demo: AWS is back online', function () { setDemo('normal'); }));
+      appendError(el);
     }
   }
 
+  function appendError(el) {
+    if (!lastError) return;
+    const note = document.createElement('span');
+    note.textContent = ' ' + lastError;
+    note.style.cssText = 'background:#fff;color:#b00020;padding:.2rem .5rem;border-radius:4px;';
+    el.appendChild(note);
+  }
+
   function setDemo(mode) {
-    request('POST', '/mode', { mode: mode }, function () { check(); });
+    request('POST', '/mode', { mode: mode }, function (status) {
+      lastError = status === 200
+        ? ''
+        : 'AWS change failed (HTTP ' + status + '). Check ALLOWED_ORIGIN on Railway.';
+      check();
+    });
   }
 
   function check() {
