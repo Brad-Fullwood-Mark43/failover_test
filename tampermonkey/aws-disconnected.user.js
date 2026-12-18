@@ -37,11 +37,11 @@
     if (!el) {
       el = document.createElement('div');
       el.id = 'demo-aws-bar';
+      // Normal page flow at the very top of the body, so it pushes the RMS page down instead of covering it.
       el.style.cssText =
-        'position:fixed;top:0;left:0;right:0;z-index:2147483647;display:flex;align-items:center;' +
-        'gap:.75rem;flex-wrap:wrap;padding:.5rem 1rem;color:#fff;font:600 14px system-ui,sans-serif;' +
-        'box-shadow:0 2px 6px rgba(0,0,0,.3);';
-      document.body.appendChild(el);
+        'position:static;width:100%;box-sizing:border-box;display:flex;align-items:center;' +
+        'gap:.75rem;flex-wrap:wrap;padding:.5rem 1rem;color:#fff;font:600 14px system-ui,sans-serif;';
+      document.body.insertBefore(el, document.body.firstChild);
     }
     return el;
   }
