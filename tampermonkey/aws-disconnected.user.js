@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Mark43 RMS: AWS disconnected (demo)
+// @name         Mark43 RMS: AWS status banner (demo)
 // @namespace    failover-demo
-// @description  Demo only. Shows an AWS disconnected overlay on RMS when the fail-over signal says AWS is down, and points to the Failover app.
-// @match        https://m43formstest.qa.mark43.io/rms/*
+// @description  Demo only. Shows a red or green AWS status bar on Mark43 QA RMS. When AWS goes down, it switches to the Failover app. The button brings AWS back up.
+// @match        https://m43formstest.qa.mark43.io/*
 // @grant        GM_xmlhttpRequest
 // @connect      failovertest-production.up.railway.app
 // @run-at       document-idle
@@ -11,49 +11,92 @@
 (function () {
   'use strict';
 
-  // Demo stand-in for the fail-over controller signal. Dummy data only.
+  // Demo stand-in for the fail-over controller. Dummy data only.
   const BASE = 'https://failovertest-production.up.railway.app';
   const APP_URL = BASE + '/capture';
-  const CHECK_EVERY_MS = 4000;
+  const RMS_URL = 'https://m43formstest.qa.mark43.io/#/reports/825622549';
+  const CHECK_MS = 3000;
 
-  function showOverlay() {
-    let el = document.getElementById('demo-aws-overlay');
-    if (!el) {
-      el = document.createElement('div');
-      el.id = 'demo-aws-overlay';
-      el.style.cssText =
-        'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.75);' +
-        'display:flex;align-items:center;justify-content:center;font-family:system-ui,sans-serif;';
-      el.innerHTML =
-        '<div style="background:#fff;padding:2rem;border-radius:8px;max-width:460px;text-align:center;">' +
-        '<h2 style="color:#b00020;margin-top:0;">AWS disconnected</h2>' +
-        '<p>Mark43 is unavailable. Continue reporting in the Failover app. Your report will be saved.</p>' +
-        '<a href="' + APP_URL + '" target="_blank" rel="noopener" ' +
-        'style="display:inline-block;padding:.6rem 1.2rem;background:#f0a040;color:#222;border-radius:4px;' +
-        'text-decoration:none;font-weight:600;">Open Failover app</a>' +
-        '<p style="font-size:.85rem;color:#666;margin-bottom:0;">Demo only. Dummy data.</p>' +
-        '</div>';
-      document.body.appendChild(el);
-    }
-    el.style.display = 'flex';
+  let lastState = null; // 'up' | 'down' | null (not checked yet)
+
+  function request(method, path, body, done) {
+    GM_xmlhttpRequest({
+      method: method,
+      url: BASE + path,
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      data: body ? JSON.stringify(body) : undefined,
+      timeout: 4000,
+      onload: function (r) { done(r.status); },
+      onerror: function () { done(0); },
+      ontimeout: function () { done(0); },
+    });
   }
 
-  function hideOverlay() {
-    const el = document.getElementById('demo-aws-overlay');
-    if (el) el.style.display = 'none';
+  function bar() {
+    let el = document.getElementById('demo-aws-bar');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'demo-aws-bar';
+      el.style.cssText =
+        'position:fixed;top:0;left:0;right:0;z-index:2147483647;display:flex;align-items:center;' +
+        'gap:.75rem;flex-wrap:wrap;padding:.5rem 1rem;color:#fff;font:600 14px system-ui,sans-serif;' +
+        'box-shadow:0 2px 6px rgba(0,0,0,.3);';
+      document.body.appendChild(el);
+    }
+    return el;
+  }
+
+  function button(label, onClick) {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.style.cssText = 'padding:.35rem .8rem;border:0;border-radius:4px;background:#fff;color:#222;font:600 13px system-ui,sans-serif;cursor:pointer;';
+    b.addEventListener('click', onClick);
+    return b;
+  }
+
+  function render(state, justChanged) {
+    const el = bar();
+    el.innerHTML = '';
+    const text = document.createElement('span');
+    if (state === 'up') {
+      el.style.background = '#1b5e20';
+      text.textContent = justChanged
+        ? 'AWS is back online. Switch back to Mark43 RMS.'
+        : 'AWS UP. Mark43 is available.';
+      el.appendChild(text);
+      el.appendChild(button('Demo: take AWS down', function () { setDemo('outage'); }));
+    } else {
+      el.style.background = '#b00020';
+      text.textContent = 'AWS DOWN. Switching to Failover.';
+      el.appendChild(text);
+      el.appendChild(button('Open Failover app', function () { window.open(APP_URL, '_blank', 'noopener'); }));
+      el.appendChild(button('Demo: AWS is back online', function () { setDemo('normal'); }));
+    }
+  }
+
+  function setDemo(mode) {
+    request('POST', '/mode', { mode: mode }, function () { check(); });
   }
 
   function check() {
-    GM_xmlhttpRequest({
-      method: 'GET',
-      url: BASE + '/aws/health',
-      timeout: 3000,
-      onload: (r) => (r.status === 200 ? hideOverlay() : showOverlay()),
-      onerror: showOverlay,
-      ontimeout: showOverlay,
+    request('GET', '/aws/health', null, function (status) {
+      const state = status === 200 ? 'up' : 'down';
+      const changed = state !== lastState;
+      const cameBack = lastState === 'down' && state === 'up';
+      lastState = state;
+      render(state, cameBack);
+      if (changed && state === 'down') {
+        // Switch to the Failover app. Browsers may block this if the tab wasn't clicked; the button is the fallback.
+        const w = window.open(APP_URL, '_blank', 'noopener');
+        if (!w) {
+          const note = document.createElement('span');
+          note.textContent = ' (pop-up blocked: use Open Failover app)';
+          bar().appendChild(note);
+        }
+      }
     });
   }
 
   check();
-  setInterval(check, CHECK_EVERY_MS);
+  setInterval(check, CHECK_MS);
 })();

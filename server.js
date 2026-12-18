@@ -114,7 +114,10 @@ function readBody(req) {
 // True when the request came from this host (or has no Origin, as curl does not send one).
 function isSameSite(req) {
   const origin = req.headers.origin;
-  return !origin || new URL(origin).host === req.headers.host;
+  if (!origin) return true;
+  // ALLOWED_ORIGIN is the RMS page that the demo banner runs on.
+  if (ALLOWED_ORIGIN && origin === ALLOWED_ORIGIN) return true;
+  return new URL(origin).host === req.headers.host;
 }
 
 // Pull the fields we want as columns. The full body is always kept in payload.
